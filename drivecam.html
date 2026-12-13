@@ -3,6 +3,7 @@
 <meta name="claude:search" content="A phone dash-cam style video recorder that runs in the browser. It records camera video with speed, GPS position, heading, altitude and G-force burned into the footage, and saves a matching CSV telemetry log. Dark camera interface with a big record button. Similar to a dashcam or racing telemetry app.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
 :root{--bg:#0b0d10;--fg:#f4f6f8;--mut:#9aa4af;--pnl:#161a1f;--line:#2a313a;--acc:#ff3b30;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 @media (prefers-color-scheme:light){:root:not([data-theme="dark"]){--bg:#e9edf1;--fg:#12161a;--mut:#55606b;--pnl:#fff;--line:#cfd6dd}}
@@ -19,7 +20,7 @@ canvas{width:100%;height:100%;object-fit:contain;display:block}
 #rec{width:72px;height:72px;border-radius:50%;border:4px solid #fff;background:none;padding:0;display:grid;place-items:center}
 #rec i{width:54px;height:54px;border-radius:50%;background:var(--acc);transition:.15s}
 #rec.on i{width:28px;height:28px;border-radius:6px}
-.ov{position:absolute;inset:0;background:rgba(0,0,0,.82);display:grid;place-items:center;padding:20px;overflow:auto;color:#f4f6f8}
+.ov{position:absolute;z-index:10;inset:0;background:rgba(0,0,0,.82);display:grid;place-items:center;padding:20px;overflow:auto;color:#f4f6f8}
 .card{max-width:420px;width:100%;background:var(--pnl);color:var(--fg);border:1px solid var(--line);border-radius:16px;padding:20px}
 .card h2{margin:0 0 8px;font-size:22px}.card p{color:var(--mut);margin:6px 0 12px;font-size:14px}
 .btn{display:block;width:100%;padding:14px;border-radius:12px;border:0;background:var(--acc);color:#fff;font-size:17px;font-weight:600;margin-top:10px;text-align:center;text-decoration:none;box-sizing:border-box}
@@ -29,6 +30,13 @@ select{font-size:16px;padding:6px;border-radius:8px;background:var(--bg);color:v
 #msg{color:#ff9f0a;font-size:13px;min-height:1em}
 #done video{width:100%;border-radius:10px;background:#000;max-height:34vh}
 .stat{font-family:ui-monospace,Menlo,monospace;font-size:13px;color:var(--mut)}
+@media (orientation:landscape) and (max-height:600px){
+ html,body{background:#000}
+ :root{padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)}
+ #app{position:relative}
+ #bar{position:absolute;top:0;right:0;bottom:0;z-index:5;flex-direction:column;padding:12px;background:rgba(0,0,0,.4);border:0;transition:opacity .2s}
+ body.hc #bar{opacity:0;pointer-events:none}
+}
 </style></head><body>
 <div id="app">
  <div id="stage">
@@ -179,6 +187,7 @@ function stopRec(){
 }
 $('#rec').onclick=()=>recording?stopRec():startRec();
 $('#mk').onclick=()=>mark('MARK');
+$('#c').onclick=()=>document.body.classList.toggle('hc');
 
 function finish(){
  const type=(mime||'video/mp4').split(';')[0],ext=type.includes('mp4')?'mp4':'webm',st=startD.toISOString().slice(0,19).replace(/[:T]/g,'-');
