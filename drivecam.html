@@ -85,7 +85,7 @@ const save=()=>{try{localStorage.setItem('dc',JSON.stringify({u:units,r:res,f:fl
 
 async function openCam(){
  if(stream)stream.getTracks().forEach(t=>t.stop());
- const v={facingMode:{ideal:facing},width:{ideal:Math.round(res*16/9)},height:{ideal:res},frameRate:{ideal:30}};
+ const v={facingMode:{ideal:facing},width:{ideal:Math.round(res*16/9)},height:{ideal:res},aspectRatio:{ideal:16/9},frameRate:{ideal:30}};
  try{stream=await navigator.mediaDevices.getUserMedia({video:v,audio:true})}
  catch(e){stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing},audio:false});$('#msg').textContent='Recording without audio.'}
  vid.srcObject=stream;await vid.play();
