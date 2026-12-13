@@ -64,6 +64,7 @@ select{font-size:16px;padding:6px;border-radius:8px;background:var(--bg);color:v
    <label>Speed units<select id="uSel"><option value="kmh">km/h</option><option value="mph">mph</option></select></label>
    <label>Resolution<select id="rSel"><option value="720">720p</option><option value="1080">1080p</option></select></label>
    <label>Flip G-force signs<input type="checkbox" id="fG"></label>
+   <label>Detect speed signs (beta)<input type="checkbox" id="dSel"></label>
    <p>G axes assume a rear camera facing forward. If left/right or accel/brake look reversed, flip the signs.</p>
    <button class="btn" id="setOk">Done</button>
   </div></div>
@@ -77,11 +78,11 @@ select{font-size:16px;padding:6px;border-radius:8px;background:var(--bg);color:v
 </div>
 <script>
 const $=s=>document.querySelector(s),cv=$('#c'),ctx=cv.getContext('2d'),vid=$('#v');
-let stream,facing='environment',rec,chunks=[],recording=false,t0=0,startD,log=[],pos=null,units='kmh',res=1080,flipG=false,wake=null,mime='',timer=null,files={},peakG=0,maxSp=0,dist=0,lastFix=null,yaw=0,marks=[],trk=[],lastTs=0,lastAuto=0,pend='',evt='',evtT=0;
+let stream,facing='environment',rec,chunks=[],recording=false,t0=0,startD,log=[],pos=null,units='kmh',res=1080,flipG=false,wake=null,mime='',timer=null,files={},peakG=0,maxSp=0,dist=0,lastFix=null,yaw=0,marks=[],trk=[],lastTs=0,lastAuto=0,pend='',evt='',evtT=0,det=false,limit=0,reads=[],ocr=null,ocrBusy=false,lastDet=0;
 const G={x:0,y:0,z:0,lat:0,lon:0,mag:0};
-try{const s=JSON.parse(localStorage.getItem('dc')||'{}');units=s.u||units;res=s.r||res;flipG=!!s.f}catch(e){}
-$('#uSel').value=units;$('#rSel').value=res;$('#fG').checked=flipG;
-const save=()=>{try{localStorage.setItem('dc',JSON.stringify({u:units,r:res,f:flipG}))}catch(e){}};
+try{const s=JSON.parse(localStorage.getItem('dc')||'{}');units=s.u||units;res=s.r||res;flipG=!!s.f;det=!!s.d}catch(e){}
+$('#uSel').value=units;$('#rSel').value=res;$('#fG').checked=flipG;$('#dSel').checked=det;
+const save=()=>{try{localStorage.setItem('dc',JSON.stringify({u:units,r:res,f:flipG,d:det}))}catch(e){}};
 
 async function openCam(){
  if(stream)stream.getTracks().forEach(t=>t.stop());
@@ -94,7 +95,7 @@ $('#go').onclick=async()=>{
  try{if(typeof DeviceMotionEvent!=='undefined'&&typeof DeviceMotionEvent.requestPermission==='function')await DeviceMotionEvent.requestPermission()}catch(e){}
  addEventListener('devicemotion',onMotion);
  if(navigator.geolocation)navigator.geolocation.watchPosition(p=>{const c=p.coords;pos={lat:c.latitude,lon:c.longitude,alt:c.altitude,spd:c.speed,hdg:c.heading,acc:c.accuracy,ts:p.timestamp};addDist()},e=>{$('#msg').textContent='Location: '+e.message},{enableHighAccuracy:true,maximumAge:0,timeout:20000});
- try{await openCam();$('#start').hidden=true;draw()}
+ try{await openCam();$('#start').hidden=true;draw();if(det)initOCR()}
  catch(e){$('#msg').textContent='Camera unavailable: '+e.message+'. If this is embedded, open the link directly in Safari.'}
 };
 function onMotion(e){
@@ -126,7 +127,7 @@ function draw(){
  const W=cv.width,H=cv.height,s=Math.min(W/vw,H/vh),dw=vw*s,dh=vh*s;
  ctx.fillStyle='#000';ctx.fillRect(0,0,W,H);
  ctx.drawImage(vid,(W-dw)/2,(H-dh)/2,dw,dh);
- overlay(W,H);
+ overlay(W,H);if(det&&ocr&&!ocrBusy&&performance.now()-lastDet>700){lastDet=performance.now();scanSigns()}
 }
 function overlay(W,H){
  const u=Math.min(W,H)/100,F='ui-monospace,Menlo,monospace',p=pos,sp=spd();
@@ -143,6 +144,7 @@ function overlay(W,H){
  const w=ctx.measureText(st).width;ctx.font=`600 ${u*3.5}px ${F}`;ctx.fillText(units==='mph'?'mph':'km/h',u*4+w,H-u*11.5);
  ctx.font=`600 ${u*3.6}px ${F}`;
  ctx.fillText(p&&p.hdg!=null&&!isNaN(p.hdg)?card(p.hdg)+' '+String(Math.round(p.hdg)).padStart(3,'0')+'°':'HDG --',u*3,H-u*6.5);
+ if(det){const cx=u*10,cy=u*22,r=u*7;ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(cx,cy,r,0,7);ctx.fill();ctx.strokeStyle='#d0021b';ctx.lineWidth=r*.2;ctx.beginPath();ctx.arc(cx,cy,r*.9,0,7);ctx.stroke();ctx.fillStyle='#000';ctx.textAlign='center';ctx.textBaseline='middle';ctx.font=`700 ${u*(limit>99?5:6.5)}px ${F}`;ctx.fillText(limit?String(limit):'--',cx,cy);ctx.textAlign='left';ctx.textBaseline='top';ctx.fillStyle='#fff';ctx.font=`600 ${u*3.6}px ${F}`}
  if(evt&&performance.now()-evtT<3000){ctx.textAlign='center';ctx.font=`700 ${u*6}px ${F}`;ctx.fillStyle='#ffd60a';ctx.fillText(evt,W/2,u*16);ctx.textAlign='left';ctx.fillStyle='#fff';ctx.font=`600 ${u*3.6}px ${F}`}
  ctx.fillText('DST '+(units==='mph'?(dist/1609.344).toFixed(2)+' mi':(dist/1000).toFixed(2)+' km'),u*24,H-u*6.5);
  ctx.font=`600 ${u*3.2}px ${F}`;ctx.textAlign='right';
@@ -162,13 +164,56 @@ function mark(type){
  const m={type,name:type==='MARK'?'MARK '+(marks.filter(x=>x.type==='MARK').length+1):type,t:Math.round(performance.now()-t0),iso:new Date().toISOString(),lat:pos?pos.lat:null,lon:pos?pos.lon:null,alt:pos&&pos.alt!=null?pos.alt:null,dist:Math.round(dist)};
  marks.push(m);pend=m.name;evt=m.name;evtT=performance.now();
 }
+function initOCR(){
+ if(ocr||ocrBusy)return;ocrBusy=true;
+ const go=async()=>{try{const w=await Tesseract.createWorker('eng');await w.setParameters({tessedit_char_whitelist:'0123456789',tessedit_pageseg_mode:'8'});ocr=w}catch(e){$('#msg').textContent='Sign OCR failed: '+e.message;det=false}ocrBusy=false};
+ if(window.Tesseract){go();return}
+ const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';s.onload=go;s.onerror=()=>{ocrBusy=false;det=false};document.head.appendChild(s);
+}
+function vote(v){const n=performance.now();reads.push({v,n});reads=reads.filter(r=>n-r.n<5000);if(v!==limit&&reads.filter(r=>r.v===v).length>=2)limit=v}
+async function scanSigns(){
+ const vw=vid.videoWidth,vh=vid.videoHeight;if(!vw||!ocr)return;
+ ocrBusy=true;
+ try{
+  const mw=320,mh=Math.round(mw*vh/vw),sc=vw/mw;
+  const m=window._sc||(window._sc=document.createElement('canvas'));m.width=mw;m.height=mh;
+  const x=m.getContext('2d',{willReadFrequently:true});x.drawImage(vid,0,0,mw,mh);
+  const d=x.getImageData(0,0,mw,mh).data,N=mw*mh,red=new Uint8Array(N),seen=new Uint8Array(N),cands=[];
+  for(let i=0;i<N;i++){const r=d[i*4],g=d[i*4+1],b=d[i*4+2];if(r>120&&r>g*1.9&&r>b*1.9)red[i]=1}
+  for(let i=0;i<N;i++){
+   if(!red[i]||seen[i])continue;
+   const st=[i];let a=0,x0=mw,x1=0,y0=mh,y1=0;seen[i]=1;
+   while(st.length){const p=st.pop(),px=p%mw,py=(p/mw)|0;a++;if(px<x0)x0=px;if(px>x1)x1=px;if(py<y0)y0=py;if(py>y1)y1=py;
+    for(const q of [p-1,p+1,p-mw,p+mw]){if(q>=0&&q<N&&red[q]&&!seen[q]&&Math.abs((q%mw)-px)<=1){seen[q]=1;st.push(q)}}}
+   const w=x1-x0+1,h=y1-y0+1,ar=w/h,fill=a/(w*h);
+   if(w<12||w>110||h<12||ar<.8||ar>1.25||fill<.12||fill>.6)continue;
+   let br=0,dk=0,c=0;
+   for(let yy=Math.floor(y0+h*.2);yy<y0+h*.8;yy++)for(let xx=Math.floor(x0+w*.2);xx<x0+w*.8;xx++){const k=(yy*mw+xx)*4,l=(d[k]+d[k+1]+d[k+2])/3;c++;if(l>170)br++;else if(l<90)dk++}
+   if(c&&br/c>.35&&dk/c>.05)cands.push({x0,y0,w,h,a});
+  }
+  cands.sort((p,q)=>q.a-p.a);
+  for(const k of cands.slice(0,3)){
+   const o=window._oc||(window._oc=document.createElement('canvas'));o.width=o.height=160;
+   const ox=o.getContext('2d',{willReadFrequently:true});ox.fillStyle='#fff';ox.fillRect(0,0,160,160);
+   ox.drawImage(vid,(k.x0+k.w*.18)*sc,(k.y0+k.h*.18)*sc,k.w*.64*sc,k.h*.64*sc,16,16,128,128);
+   const im=ox.getImageData(0,0,160,160),p=im.data;let mn=255,mx=0;
+   for(let i=0;i<p.length;i+=4){const l=(p[i]+p[i+1]+p[i+2])/3;if(l<mn)mn=l;if(l>mx)mx=l}
+   const th=(mn+mx)/2;
+   for(let i=0;i<p.length;i+=4){const v=((p[i]+p[i+1]+p[i+2])/3)<th?0:255;p[i]=p[i+1]=p[i+2]=v}
+   ox.putImageData(im,0,0);
+   const res2=await ocr.recognize(o),v=parseInt(res2.data.text.replace(/[^0-9]/g,''),10);
+   if(res2.data.confidence>55&&v>=5&&v<=130&&v%5===0)vote(v);
+  }
+ }catch(e){}
+ ocrBusy=false;
+}
 function pickMime(){return['video/mp4;codecs=avc1,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'].find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported(m))||''}
 function sample(){
  const t=performance.now()-t0,s=spd();if(s!=null&&s>maxSp)maxSp=s;
  if(pos&&pos.ts!==lastTs){lastTs=pos.ts;trk.push(pos)}
  if(performance.now()-lastAuto>2500){const ty=G.lon<-.35?'HARD BRAKE':G.lon>.35?'HARD ACCEL':Math.abs(G.lat)>.4?'HARD CORNER':'';if(ty){lastAuto=performance.now();mark(ty)}}
  const ev=pend;pend='';
- log.push([Math.round(t),new Date().toISOString(),pos?pos.lat:'',pos?pos.lon:'',pos&&pos.alt!=null?pos.alt.toFixed(1):'',s!=null?s.toFixed(1):'',pos&&pos.hdg!=null&&!isNaN(pos.hdg)?Math.round(pos.hdg):'',pos?Math.round(pos.acc):'',pos?Date.now()-pos.ts:'',Math.round(dist),G.lat.toFixed(3),G.lon.toFixed(3),G.mag.toFixed(3),G.x.toFixed(2),G.y.toFixed(2),G.z.toFixed(2),yaw.toFixed(1),ev].join(','));
+ log.push([Math.round(t),new Date().toISOString(),pos?pos.lat:'',pos?pos.lon:'',pos&&pos.alt!=null?pos.alt.toFixed(1):'',s!=null?s.toFixed(1):'',pos&&pos.hdg!=null&&!isNaN(pos.hdg)?Math.round(pos.hdg):'',pos?Math.round(pos.acc):'',pos?Date.now()-pos.ts:'',Math.round(dist),G.lat.toFixed(3),G.lon.toFixed(3),G.mag.toFixed(3),G.x.toFixed(2),G.y.toFixed(2),G.z.toFixed(2),yaw.toFixed(1),ev,limit||''].join(','));
 }
 function startRec(){
  const out=cv.captureStream(30);stream.getAudioTracks().forEach(t=>out.addTrack(t));
@@ -191,7 +236,7 @@ $('#c').onclick=()=>document.body.classList.toggle('hc');
 
 function finish(){
  const type=(mime||'video/mp4').split(';')[0],ext=type.includes('mp4')?'mp4':'webm',st=startD.toISOString().slice(0,19).replace(/[:T]/g,'-');
- const hdr='t_ms,utc,lat,lon,alt_m,speed_'+(units==='mph'?'mph':'kmh')+',heading_deg,gps_acc_m,gps_age_ms,dist_m,g_lat,g_lon,g_total,ax,ay,az,yaw_dps,event\n';
+ const hdr='t_ms,utc,lat,lon,alt_m,speed_'+(units==='mph'?'mph':'kmh')+',heading_deg,gps_acc_m,gps_age_ms,dist_m,g_lat,g_lon,g_total,ax,ay,az,yaw_dps,event,limit\n';
  const vf=new File(chunks,`drive-${st}.${ext}`,{type}),cf=new File([hdr+log.join('\n')],`drive-${st}-log.csv`,{type:'text/csv'});
  const NL=String.fromCharCode(10),esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
  const wp=marks.filter(m=>m.lat!=null).map(m=>`<wpt lat="${m.lat}" lon="${m.lon}">${m.alt!=null?`<ele>${m.alt.toFixed(1)}</ele>`:''}<time>${m.iso}</time><name>${esc(m.name)}</name><desc>${(m.dist/1000).toFixed(3)} km into run</desc></wpt>`).join(NL);
@@ -210,7 +255,7 @@ $('#shBoth').onclick=async()=>{
 $('#close').onclick=()=>{$('#done').hidden=true;$('#pv').pause()};
 $('#gear').onclick=()=>$('#set').hidden=false;
 $('#setOk').onclick=async()=>{
- units=$('#uSel').value;flipG=$('#fG').checked;const r=+$('#rSel').value;save();$('#set').hidden=true;
+ units=$('#uSel').value;flipG=$('#fG').checked;det=$('#dSel').checked;const r=+$('#rSel').value;save();if(det)initOCR();$('#set').hidden=true;
  if(r!==res){res=r;save();if(stream)await openCam().catch(()=>{})}
 };
 $('#flip').onclick=async()=>{facing=facing==='environment'?'user':'environment';try{await openCam()}catch(e){}};
