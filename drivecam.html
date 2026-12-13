@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>DriveCam</title>
+<meta name="claude:search" content="A phone dash-cam style video recorder that runs in the browser. It records camera video with speed, GPS position, heading, altitude and G-force burned into the footage, and saves a matching CSV telemetry log. Dark camera interface with a big record button. Similar to a dashcam or racing telemetry app.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+:root{--bg:#0b0d10;--fg:#f4f6f8;--mut:#9aa4af;--pnl:#161a1f;--line:#2a313a;--acc:#ff3b30;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]){--bg:#e9edf1;--fg:#12161a;--mut:#55606b;--pnl:#fff;--line:#cfd6dd}}
+:root[data-theme="dark"]{--bg:#0b0d10;--fg:#f4f6f8;--mut:#9aa4af;--pnl:#161a1f;--line:#2a313a}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 -apple-system,system-ui,sans-serif}
+[hidden]{display:none!important}
+#app{display:flex;flex-direction:column;height:100%}
+#stage{flex:1;min-height:0;position:relative;background:#000}
+canvas{width:100%;height:100%;object-fit:contain;display:block}
+#v{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+#bar{display:flex;align-items:center;justify-content:space-around;padding:12px 16px;background:var(--pnl);border-top:1px solid var(--line)}
+.ib{background:none;border:1px solid var(--line);color:var(--fg);width:48px;height:48px;border-radius:50%;font-size:20px}
+.ib:disabled{opacity:.35}
+#rec{width:72px;height:72px;border-radius:50%;border:4px solid #fff;background:none;padding:0;display:grid;place-items:center}
+#rec i{width:54px;height:54px;border-radius:50%;background:var(--acc);transition:.15s}
+#rec.on i{width:28px;height:28px;border-radius:6px}
+.ov{position:absolute;inset:0;background:rgba(0,0,0,.82);display:grid;place-items:center;padding:20px;overflow:auto;color:#f4f6f8}
+.card{max-width:420px;width:100%;background:var(--pnl);color:var(--fg);border:1px solid var(--line);border-radius:16px;padding:20px}
+.card h2{margin:0 0 8px;font-size:22px}.card p{color:var(--mut);margin:6px 0 12px;font-size:14px}
+.btn{display:block;width:100%;padding:14px;border-radius:12px;border:0;background:var(--acc);color:#fff;font-size:17px;font-weight:600;margin-top:10px;text-align:center;text-decoration:none;box-sizing:border-box}
+.btn.s{background:transparent;color:var(--fg);border:1px solid var(--line)}
+label{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+select{font-size:16px;padding:6px;border-radius:8px;background:var(--bg);color:var(--fg);border:1px solid var(--line)}
+#msg{color:#ff9f0a;font-size:13px;min-height:1em}
+#done video{width:100%;border-radius:10px;background:#000;max-height:34vh}
+.stat{font-family:ui-monospace,Menlo,monospace;font-size:13px;color:var(--mut)}
+</style></head><body>
+<div id="app">
+ <div id="stage">
+  <canvas id="c" width="1280" height="720"></canvas>
+  <video id="v" playsinline muted autoplay></video>
+  <div id="start" class="ov"><div class="card">
+   <h2>🎥 DriveCam</h2>
+   <p>Records video with speed, GPS, heading and G-force burned in, and saves a matching CSV log. Mount the phone upright with the rear camera facing forward.</p>
+   <p>You’ll be asked for camera, microphone, location and motion access.</p>
+   <div id="msg"></div>
+   <button class="btn" id="go">Start camera</button>
+  </div></div>
+  <div id="done" class="ov" hidden><div class="card">
+   <h2>Recording saved</h2>
+   <video id="pv" controls playsinline></video>
+   <div class="stat" id="sum" style="margin-top:8px"></div>
+   <button class="btn" id="shBoth">Share video + log</button>
+   <a class="btn s" id="dlV">Download video</a>
+   <a class="btn s" id="dlC">Download CSV log</a>
+   <button class="btn s" id="close">Back to camera</button>
+  </div></div>
+  <div id="set" class="ov" hidden><div class="card">
+   <h2>Settings</h2>
+   <label>Speed units<select id="uSel"><option value="kmh">km/h</option><option value="mph">mph</option></select></label>
+   <label>Resolution<select id="rSel"><option value="720">720p</option><option value="1080">1080p</option></select></label>
+   <label>Flip G-force signs<input type="checkbox" id="fG"></label>
+   <p>G axes assume a rear camera facing forward. If left/right or accel/brake look reversed, flip the signs.</p>
+   <button class="btn" id="setOk">Done</button>
+  </div></div>
+ </div>
+ <div id="bar">
+  <button class="ib" id="gear" aria-label="Settings">⚙︎</button>
+  <button id="rec" aria-label="Record"><i></i></button>
+  <button class="ib" id="flip" aria-label="Switch camera">⟲</button>
+ </div>
+</div>
+<script>
+const $=s=>document.querySelector(s),cv=$('#c'),ctx=cv.getContext('2d'),vid=$('#v');
+let stream,facing='environment',rec,chunks=[],recording=false,t0=0,startD,log=[],pos=null,units='kmh',res=1080,flipG=false,wake=null,mime='',timer=null,files={},peakG=0,maxSp=0;
+const G={x:0,y:0,z:0,lat:0,lon:0,mag:0};
+try{const s=JSON.parse(localStorage.getItem('dc')||'{}');units=s.u||units;res=s.r||res;flipG=!!s.f}catch(e){}
+$('#uSel').value=units;$('#rSel').value=res;$('#fG').checked=flipG;
+const save=()=>{try{localStorage.setItem('dc',JSON.stringify({u:units,r:res,f:flipG}))}catch(e){}};
+
+async function openCam(){
+ if(stream)stream.getTracks().forEach(t=>t.stop());
+ const v={facingMode:{ideal:facing},width:{ideal:Math.round(res*16/9)},height:{ideal:res},frameRate:{ideal:30}};
+ try{stream=await navigator.mediaDevices.getUserMedia({video:v,audio:true})}
+ catch(e){stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing},audio:false});$('#msg').textContent='Recording without audio.'}
+ vid.srcObject=stream;await vid.play();
+}
+$('#go').onclick=async()=>{
+ try{if(typeof DeviceMotionEvent!=='undefined'&&typeof DeviceMotionEvent.requestPermission==='function')await DeviceMotionEvent.requestPermission()}catch(e){}
+ addEventListener('devicemotion',onMotion);
+ if(navigator.geolocation)navigator.geolocation.watchPosition(p=>{const c=p.coords;pos={lat:c.latitude,lon:c.longitude,alt:c.altitude,spd:c.speed,hdg:c.heading,acc:c.accuracy,ts:p.timestamp}},e=>{$('#msg').textContent='Location: '+e.message},{enableHighAccuracy:true,maximumAge:0,timeout:20000});
+ try{await openCam();$('#start').hidden=true;draw()}
+ catch(e){$('#msg').textContent='Camera unavailable: '+e.message+'. If this is embedded, open the link directly in Safari.'}
+};
+function onMotion(e){
+ const a=e.acceleration;if(!a||a.x==null)return;const k=.35;
+ G.x+=(a.x-G.x)*k;G.y+=(a.y-G.y)*k;G.z+=(a.z-G.z)*k;
+ const ang=((screen.orientation&&screen.orientation.angle)||window.orientation||0)%360;
+ let lat=ang===90?-G.y:(ang===270||ang===-90)?G.y:ang===180?-G.x:G.x;
+ let lon=-G.z;if(facing==='user')lon=-lon;if(flipG){lat=-lat;lon=-lon}
+ G.lat=lat/9.81;G.lon=lon/9.81;G.mag=Math.hypot(G.x,G.y,G.z)/9.81;
+ if(recording&&G.mag>peakG)peakG=G.mag;
+}
+const card=h=>['N','NE','E','SE','S','SW','W','NW'][Math.round(h/45)%8];
+const mmss=ms=>{const s=Math.floor(ms/1e3);return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')};
+const sgn=n=>(n>=0?'+':'−')+Math.abs(n).toFixed(2);
+const spd=()=>pos&&pos.spd!=null?pos.spd*(units==='mph'?2.23694:3.6):null;
+
+function draw(){
+ requestAnimationFrame(draw);
+ const vw=vid.videoWidth,vh=vid.videoHeight;if(!vw)return;
+ if(!recording&&(cv.width!==vw||cv.height!==vh)){cv.width=vw;cv.height=vh}
+ const W=cv.width,H=cv.height,s=Math.min(W/vw,H/vh),dw=vw*s,dh=vh*s;
+ ctx.fillStyle='#000';ctx.fillRect(0,0,W,H);
+ ctx.drawImage(vid,(W-dw)/2,(H-dh)/2,dw,dh);
+ overlay(W,H);
+}
+function overlay(W,H){
+ const u=Math.min(W,H)/100,F='ui-monospace,Menlo,monospace',p=pos,sp=spd();
+ ctx.textBaseline='top';ctx.textAlign='left';
+ ctx.fillStyle='rgba(0,0,0,.5)';ctx.fillRect(0,0,W,u*13);ctx.fillRect(0,H-u*24,W,u*24);
+ ctx.fillStyle='#fff';ctx.font=`600 ${u*3.3}px ${F}`;
+ ctx.fillText(new Date().toLocaleString('sv-SE'),u*3,u*2);
+ ctx.fillText(p?p.lat.toFixed(5)+', '+p.lon.toFixed(5):'GPS: waiting…',u*3,u*7);
+ ctx.textAlign='right';
+ if(p)ctx.fillText('alt '+(p.alt!=null?Math.round(p.alt)+' m':'--')+'  ±'+Math.round(p.acc)+' m',W-u*3,u*7);
+ if(recording){ctx.fillStyle='#ff3b30';ctx.beginPath();ctx.arc(W-u*4,u*3.6,u*1.3,0,7);ctx.fill();ctx.fillStyle='#fff';ctx.fillText(mmss(performance.now()-t0),W-u*7,u*2)}
+ ctx.textAlign='left';ctx.font=`700 ${u*14}px ${F}`;
+ const st=sp==null?'--':String(Math.round(sp));ctx.fillText(st,u*3,H-u*22);
+ const w=ctx.measureText(st).width;ctx.font=`600 ${u*3.5}px ${F}`;ctx.fillText(units==='mph'?'mph':'km/h',u*4+w,H-u*11.5);
+ ctx.font=`600 ${u*3.6}px ${F}`;
+ ctx.fillText(p&&p.hdg!=null&&!isNaN(p.hdg)?card(p.hdg)+' '+String(Math.round(p.hdg)).padStart(3,'0')+'°':'HDG --',u*3,H-u*6.5);
+ ctx.font=`600 ${u*3.2}px ${F}`;ctx.textAlign='right';
+ ctx.fillText('G '+G.mag.toFixed(2),W-u*25,H-u*21);
+ ctx.fillText('LAT '+sgn(G.lat),W-u*25,H-u*15.5);
+ ctx.fillText('LON '+sgn(G.lon),W-u*25,H-u*10);
+ const cx=W-u*13,cy=H-u*12,r=u*8.5;
+ ctx.strokeStyle='rgba(255,255,255,.75)';ctx.lineWidth=u*.4;
+ ctx.beginPath();ctx.arc(cx,cy,r,0,7);ctx.moveTo(cx-r,cy);ctx.lineTo(cx+r,cy);ctx.moveTo(cx,cy-r);ctx.lineTo(cx,cy+r);ctx.stroke();
+ const c=v=>Math.max(-1.2,Math.min(1.2,v));
+ ctx.fillStyle='#ff3b30';ctx.beginPath();ctx.arc(cx+c(G.lat)*r,cy-c(G.lon)*r,u*1.5,0,7);ctx.fill();
+}
+
+function pickMime(){return['video/mp4;codecs=avc1,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'].find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported(m))||''}
+function sample(){
+ const t=performance.now()-t0,s=spd();if(s!=null&&s>maxSp)maxSp=s;
+ log.push([Math.round(t),new Date().toISOString(),pos?pos.lat:'',pos?pos.lon:'',pos&&pos.alt!=null?pos.alt.toFixed(1):'',s!=null?s.toFixed(1):'',pos&&pos.hdg!=null&&!isNaN(pos.hdg)?Math.round(pos.hdg):'',pos?Math.round(pos.acc):'',pos?Date.now()-pos.ts:'',G.lat.toFixed(3),G.lon.toFixed(3),G.mag.toFixed(3),G.x.toFixed(2),G.y.toFixed(2),G.z.toFixed(2)].join(','));
+}
+function startRec(){
+ const out=cv.captureStream(30);stream.getAudioTracks().forEach(t=>out.addTrack(t));
+ mime=pickMime();chunks=[];log=[];peakG=0;maxSp=0;
+ rec=new MediaRecorder(out,mime?{mimeType:mime,videoBitsPerSecond:res>=1080?8e6:5e6}:{});
+ rec.ondataavailable=e=>e.data&&e.data.size&&chunks.push(e.data);
+ rec.onstop=finish;rec.start(1000);
+ recording=true;t0=performance.now();startD=new Date();timer=setInterval(sample,100);
+ $('#rec').classList.add('on');$('#flip').disabled=true;$('#gear').disabled=true;
+ try{navigator.wakeLock&&navigator.wakeLock.request('screen').then(w=>wake=w).catch(()=>{})}catch(e){}
+}
+function stopRec(){
+ clearInterval(timer);recording=false;rec.stop();
+ $('#rec').classList.remove('on');$('#flip').disabled=false;$('#gear').disabled=false;
+ try{wake&&wake.release()}catch(e){}
+}
+$('#rec').onclick=()=>recording?stopRec():startRec();
+
+function finish(){
+ const type=(mime||'video/mp4').split(';')[0],ext=type.includes('mp4')?'mp4':'webm',st=startD.toISOString().slice(0,19).replace(/[:T]/g,'-');
+ const hdr='t_ms,utc,lat,lon,alt_m,speed_'+(units==='mph'?'mph':'kmh')+',heading_deg,gps_acc_m,gps_age_ms,g_lat,g_lon,g_total,ax,ay,az\n';
+ const vf=new File(chunks,`drive-${st}.${ext}`,{type}),cf=new File([hdr+log.join('\n')],`drive-${st}-log.csv`,{type:'text/csv'});
+ files={vf,cf};
+ const vu=URL.createObjectURL(vf),cu=URL.createObjectURL(cf);
+ $('#pv').src=vu;$('#dlV').href=vu;$('#dlV').download=vf.name;$('#dlC').href=cu;$('#dlC').download=cf.name;
+ $('#sum').textContent=`${mmss(performance.now()-t0)} · max ${Math.round(maxSp)} ${units==='mph'?'mph':'km/h'} · peak ${peakG.toFixed(2)} G · ${log.length} log rows · ${(vf.size/1048576).toFixed(1)} MB`;
+ $('#done').hidden=false;
+}
+$('#shBoth').onclick=async()=>{
+ const arr=[files.vf,files.cf];
+ try{if(navigator.canShare&&navigator.canShare({files:arr}))await navigator.share({files:arr});else if(navigator.canShare&&navigator.canShare({files:[files.vf]}))await navigator.share({files:[files.vf]});else $('#shBoth').textContent='Sharing not supported: use the download buttons'}catch(e){}
+};
+$('#close').onclick=()=>{$('#done').hidden=true;$('#pv').pause()};
+$('#gear').onclick=()=>$('#set').hidden=false;
+$('#setOk').onclick=async()=>{
+ units=$('#uSel').value;flipG=$('#fG').checked;const r=+$('#rSel').value;save();$('#set').hidden=true;
+ if(r!==res){res=r;save();if(stream)await openCam().catch(()=>{})}
+};
+$('#flip').onclick=async()=>{facing=facing==='environment'?'user':'environment';try{await openCam()}catch(e){}};
+</script></body></html>
