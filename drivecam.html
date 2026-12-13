@@ -48,6 +48,7 @@ select{font-size:16px;padding:6px;border-radius:8px;background:var(--bg);color:v
    <button class="btn" id="shBoth">Share video + log</button>
    <a class="btn s" id="dlV">Download video</a>
    <a class="btn s" id="dlC">Download CSV log</a>
+   <a class="btn s" id="dlG">Download GPX route</a>
    <button class="btn s" id="close">Back to camera</button>
   </div></div>
   <div id="set" class="ov" hidden><div class="card">
@@ -61,13 +62,14 @@ select{font-size:16px;padding:6px;border-radius:8px;background:var(--bg);color:v
  </div>
  <div id="bar">
   <button class="ib" id="gear" aria-label="Settings">⚙︎</button>
+  <button class="ib" id="mk" aria-label="Mark event" disabled>⚑</button>
   <button id="rec" aria-label="Record"><i></i></button>
   <button class="ib" id="flip" aria-label="Switch camera">⟲</button>
  </div>
 </div>
 <script>
 const $=s=>document.querySelector(s),cv=$('#c'),ctx=cv.getContext('2d'),vid=$('#v');
-let stream,facing='environment',rec,chunks=[],recording=false,t0=0,startD,log=[],pos=null,units='kmh',res=1080,flipG=false,wake=null,mime='',timer=null,files={},peakG=0,maxSp=0;
+let stream,facing='environment',rec,chunks=[],recording=false,t0=0,startD,log=[],pos=null,units='kmh',res=1080,flipG=false,wake=null,mime='',timer=null,files={},peakG=0,maxSp=0,dist=0,lastFix=null,yaw=0,marks=[],trk=[],lastTs=0,lastAuto=0,pend='',evt='',evtT=0;
 const G={x:0,y:0,z:0,lat:0,lon:0,mag:0};
 try{const s=JSON.parse(localStorage.getItem('dc')||'{}');units=s.u||units;res=s.r||res;flipG=!!s.f}catch(e){}
 $('#uSel').value=units;$('#rSel').value=res;$('#fG').checked=flipG;
@@ -83,11 +85,13 @@ async function openCam(){
 $('#go').onclick=async()=>{
  try{if(typeof DeviceMotionEvent!=='undefined'&&typeof DeviceMotionEvent.requestPermission==='function')await DeviceMotionEvent.requestPermission()}catch(e){}
  addEventListener('devicemotion',onMotion);
- if(navigator.geolocation)navigator.geolocation.watchPosition(p=>{const c=p.coords;pos={lat:c.latitude,lon:c.longitude,alt:c.altitude,spd:c.speed,hdg:c.heading,acc:c.accuracy,ts:p.timestamp}},e=>{$('#msg').textContent='Location: '+e.message},{enableHighAccuracy:true,maximumAge:0,timeout:20000});
+ if(navigator.geolocation)navigator.geolocation.watchPosition(p=>{const c=p.coords;pos={lat:c.latitude,lon:c.longitude,alt:c.altitude,spd:c.speed,hdg:c.heading,acc:c.accuracy,ts:p.timestamp};addDist()},e=>{$('#msg').textContent='Location: '+e.message},{enableHighAccuracy:true,maximumAge:0,timeout:20000});
  try{await openCam();$('#start').hidden=true;draw()}
  catch(e){$('#msg').textContent='Camera unavailable: '+e.message+'. If this is embedded, open the link directly in Safari.'}
 };
 function onMotion(e){
+ const rr=e.rotationRate;
+ if(rr&&rr.alpha!=null){const an=((screen.orientation&&screen.orientation.angle)||window.orientation||0)%360;let w=an===90?rr.beta:(an===270||an===-90)?-rr.beta:an===180?-rr.gamma:rr.gamma;w=-w;if(flipG)w=-w;yaw+=(w-yaw)*.35}
  const a=e.acceleration;if(!a||a.x==null)return;const k=.35;
  G.x+=(a.x-G.x)*k;G.y+=(a.y-G.y)*k;G.z+=(a.z-G.z)*k;
  const ang=((screen.orientation&&screen.orientation.angle)||window.orientation||0)%360;
@@ -95,6 +99,12 @@ function onMotion(e){
  let lon=-G.z;if(facing==='user')lon=-lon;if(flipG){lat=-lat;lon=-lon}
  G.lat=lat/9.81;G.lon=lon/9.81;G.mag=Math.hypot(G.x,G.y,G.z)/9.81;
  if(recording&&G.mag>peakG)peakG=G.mag;
+}
+function hav(a,b){const R=6371008.8,r=Math.PI/180,dl=(b.lat-a.lat)*r,dn=(b.lon-a.lon)*r,x=Math.sin(dl/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(x))}
+function addDist(){
+ if(!recording||!pos||pos.acc>50)return;
+ if(lastFix){const still=pos.spd!=null&&pos.spd<0.5;if(!still)dist+=hav(lastFix,pos)}
+ lastFix=pos;
 }
 const card=h=>['N','NE','E','SE','S','SW','W','NW'][Math.round(h/45)%8];
 const mmss=ms=>{const s=Math.floor(ms/1e3);return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')};
@@ -125,10 +135,13 @@ function overlay(W,H){
  const w=ctx.measureText(st).width;ctx.font=`600 ${u*3.5}px ${F}`;ctx.fillText(units==='mph'?'mph':'km/h',u*4+w,H-u*11.5);
  ctx.font=`600 ${u*3.6}px ${F}`;
  ctx.fillText(p&&p.hdg!=null&&!isNaN(p.hdg)?card(p.hdg)+' '+String(Math.round(p.hdg)).padStart(3,'0')+'°':'HDG --',u*3,H-u*6.5);
+ if(evt&&performance.now()-evtT<3000){ctx.textAlign='center';ctx.font=`700 ${u*6}px ${F}`;ctx.fillStyle='#ffd60a';ctx.fillText(evt,W/2,u*16);ctx.textAlign='left';ctx.fillStyle='#fff';ctx.font=`600 ${u*3.6}px ${F}`}
+ ctx.fillText('DST '+(units==='mph'?(dist/1609.344).toFixed(2)+' mi':(dist/1000).toFixed(2)+' km'),u*24,H-u*6.5);
  ctx.font=`600 ${u*3.2}px ${F}`;ctx.textAlign='right';
- ctx.fillText('G '+G.mag.toFixed(2),W-u*25,H-u*21);
- ctx.fillText('LAT '+sgn(G.lat),W-u*25,H-u*15.5);
- ctx.fillText('LON '+sgn(G.lon),W-u*25,H-u*10);
+ ctx.fillText('G '+G.mag.toFixed(2),W-u*25,H-u*23);
+ ctx.fillText('LAT '+sgn(G.lat),W-u*25,H-u*18.7);
+ ctx.fillText('LON '+sgn(G.lon),W-u*25,H-u*14.4);
+ ctx.fillText('YAW '+(yaw>=0?'+':'−')+Math.abs(yaw).toFixed(0)+'°/s',W-u*25,H-u*10.1);
  const cx=W-u*13,cy=H-u*12,r=u*8.5;
  ctx.strokeStyle='rgba(255,255,255,.75)';ctx.lineWidth=u*.4;
  ctx.beginPath();ctx.arc(cx,cy,r,0,7);ctx.moveTo(cx-r,cy);ctx.lineTo(cx+r,cy);ctx.moveTo(cx,cy-r);ctx.lineTo(cx,cy+r);ctx.stroke();
@@ -136,36 +149,49 @@ function overlay(W,H){
  ctx.fillStyle='#ff3b30';ctx.beginPath();ctx.arc(cx+c(G.lat)*r,cy-c(G.lon)*r,u*1.5,0,7);ctx.fill();
 }
 
+function mark(type){
+ if(!recording)return;
+ const m={type,name:type==='MARK'?'MARK '+(marks.filter(x=>x.type==='MARK').length+1):type,t:Math.round(performance.now()-t0),iso:new Date().toISOString(),lat:pos?pos.lat:null,lon:pos?pos.lon:null,alt:pos&&pos.alt!=null?pos.alt:null,dist:Math.round(dist)};
+ marks.push(m);pend=m.name;evt=m.name;evtT=performance.now();
+}
 function pickMime(){return['video/mp4;codecs=avc1,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'].find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported(m))||''}
 function sample(){
  const t=performance.now()-t0,s=spd();if(s!=null&&s>maxSp)maxSp=s;
- log.push([Math.round(t),new Date().toISOString(),pos?pos.lat:'',pos?pos.lon:'',pos&&pos.alt!=null?pos.alt.toFixed(1):'',s!=null?s.toFixed(1):'',pos&&pos.hdg!=null&&!isNaN(pos.hdg)?Math.round(pos.hdg):'',pos?Math.round(pos.acc):'',pos?Date.now()-pos.ts:'',G.lat.toFixed(3),G.lon.toFixed(3),G.mag.toFixed(3),G.x.toFixed(2),G.y.toFixed(2),G.z.toFixed(2)].join(','));
+ if(pos&&pos.ts!==lastTs){lastTs=pos.ts;trk.push(pos)}
+ if(performance.now()-lastAuto>2500){const ty=G.lon<-.35?'HARD BRAKE':G.lon>.35?'HARD ACCEL':Math.abs(G.lat)>.4?'HARD CORNER':'';if(ty){lastAuto=performance.now();mark(ty)}}
+ const ev=pend;pend='';
+ log.push([Math.round(t),new Date().toISOString(),pos?pos.lat:'',pos?pos.lon:'',pos&&pos.alt!=null?pos.alt.toFixed(1):'',s!=null?s.toFixed(1):'',pos&&pos.hdg!=null&&!isNaN(pos.hdg)?Math.round(pos.hdg):'',pos?Math.round(pos.acc):'',pos?Date.now()-pos.ts:'',Math.round(dist),G.lat.toFixed(3),G.lon.toFixed(3),G.mag.toFixed(3),G.x.toFixed(2),G.y.toFixed(2),G.z.toFixed(2),yaw.toFixed(1),ev].join(','));
 }
 function startRec(){
  const out=cv.captureStream(30);stream.getAudioTracks().forEach(t=>out.addTrack(t));
- mime=pickMime();chunks=[];log=[];peakG=0;maxSp=0;
+ mime=pickMime();chunks=[];log=[];peakG=0;maxSp=0;dist=0;marks=[];trk=[];lastTs=0;pend='';lastAuto=performance.now();lastFix=pos&&pos.acc<=50?pos:null;
  rec=new MediaRecorder(out,mime?{mimeType:mime,videoBitsPerSecond:res>=1080?8e6:5e6}:{});
  rec.ondataavailable=e=>e.data&&e.data.size&&chunks.push(e.data);
  rec.onstop=finish;rec.start(1000);
  recording=true;t0=performance.now();startD=new Date();timer=setInterval(sample,100);
- $('#rec').classList.add('on');$('#flip').disabled=true;$('#gear').disabled=true;
+ $('#rec').classList.add('on');$('#flip').disabled=true;$('#mk').disabled=false;$('#gear').disabled=true;
  try{navigator.wakeLock&&navigator.wakeLock.request('screen').then(w=>wake=w).catch(()=>{})}catch(e){}
 }
 function stopRec(){
  clearInterval(timer);recording=false;rec.stop();
- $('#rec').classList.remove('on');$('#flip').disabled=false;$('#gear').disabled=false;
+ $('#rec').classList.remove('on');$('#flip').disabled=false;$('#mk').disabled=true;$('#gear').disabled=false;
  try{wake&&wake.release()}catch(e){}
 }
 $('#rec').onclick=()=>recording?stopRec():startRec();
+$('#mk').onclick=()=>mark('MARK');
 
 function finish(){
  const type=(mime||'video/mp4').split(';')[0],ext=type.includes('mp4')?'mp4':'webm',st=startD.toISOString().slice(0,19).replace(/[:T]/g,'-');
- const hdr='t_ms,utc,lat,lon,alt_m,speed_'+(units==='mph'?'mph':'kmh')+',heading_deg,gps_acc_m,gps_age_ms,g_lat,g_lon,g_total,ax,ay,az\n';
+ const hdr='t_ms,utc,lat,lon,alt_m,speed_'+(units==='mph'?'mph':'kmh')+',heading_deg,gps_acc_m,gps_age_ms,dist_m,g_lat,g_lon,g_total,ax,ay,az,yaw_dps,event\n';
  const vf=new File(chunks,`drive-${st}.${ext}`,{type}),cf=new File([hdr+log.join('\n')],`drive-${st}-log.csv`,{type:'text/csv'});
- files={vf,cf};
+ const NL=String.fromCharCode(10),esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+ const wp=marks.filter(m=>m.lat!=null).map(m=>`<wpt lat="${m.lat}" lon="${m.lon}">${m.alt!=null?`<ele>${m.alt.toFixed(1)}</ele>`:''}<time>${m.iso}</time><name>${esc(m.name)}</name><desc>${(m.dist/1000).toFixed(3)} km into run</desc></wpt>`).join(NL);
+ const tp=trk.map(p=>`<trkpt lat="${p.lat}" lon="${p.lon}">${p.alt!=null?`<ele>${p.alt.toFixed(1)}</ele>`:''}<time>${new Date(p.ts).toISOString()}</time></trkpt>`).join(NL);
+ const gf=new File([`<?xml version="1.0" encoding="UTF-8"?>${NL}<gpx version="1.1" creator="DriveCam" xmlns="http://www.topografix.com/GPX/1/1">${NL}${wp}${NL}<trk><name>${st}</name><trkseg>${NL}${tp}${NL}</trkseg></trk></gpx>`],`drive-${st}.gpx`,{type:'application/gpx+xml'});
+ files={vf,cf,gf};
  const vu=URL.createObjectURL(vf),cu=URL.createObjectURL(cf);
- $('#pv').src=vu;$('#dlV').href=vu;$('#dlV').download=vf.name;$('#dlC').href=cu;$('#dlC').download=cf.name;
- $('#sum').textContent=`${mmss(performance.now()-t0)} · max ${Math.round(maxSp)} ${units==='mph'?'mph':'km/h'} · peak ${peakG.toFixed(2)} G · ${log.length} log rows · ${(vf.size/1048576).toFixed(1)} MB`;
+ $('#pv').src=vu;$('#dlV').href=vu;$('#dlV').download=vf.name;$('#dlC').href=cu;$('#dlC').download=cf.name;const gu=URL.createObjectURL(gf);$('#dlG').href=gu;$('#dlG').download=gf.name;
+ $('#sum').textContent=`${mmss(performance.now()-t0)} · max ${Math.round(maxSp)} ${units==='mph'?'mph':'km/h'} · peak ${peakG.toFixed(2)} G · ${units==='mph'?(dist/1609.344).toFixed(2)+' mi':(dist/1000).toFixed(2)+' km'} · ${log.length} log rows · ${(vf.size/1048576).toFixed(1)} MB`;
  $('#done').hidden=false;
 }
 $('#shBoth').onclick=async()=>{
